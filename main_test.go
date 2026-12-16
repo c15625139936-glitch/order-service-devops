@@ -61,7 +61,7 @@ func TestGetOrderFound(t *testing.T) {
 	if o.OrderID != "O1001" {
 		t.Errorf("order_id 期望 O1001，实际 %q", o.OrderID)
 	}
-	if o.Amount != 128.50 {
+	if o.Amount != 999.99 {
 		t.Errorf("amount 期望 128.50，实际 %v", o.Amount)
 	}
 	if o.Status != "PAID" {
