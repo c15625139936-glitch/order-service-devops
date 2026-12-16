@@ -190,16 +190,52 @@ failed to extract layer sha256:fd359e97...: open .../snapshots/1270/fs/root/.cac
 
 ---
 
+## 阶段二：CI/CD 流水线
+
+对应考纲「DevOps 工具栈支撑」（25%）。完整操作手册见 **[docs/stage2-ci.md](docs/stage2-ci.md)**，这里只给结论。
+
+**平台选型：CNB，不是 CODING。**
+
+CODING DevOps 标准版（免费版）已于 2025-09-01 下线，全部产品 2025-09-30 停止新购。网上那些「CODING 免费版」教程全部失效。替代品 CNB（云原生构建）是考纲推荐产品，社区版微信扫码即用。
+
+**成本：0 元。** 免费额度 160 核时/月，这条流水线单次消耗约 0.07 核时，一个月推 300 次代码用掉 21 核时，占额度 13%。
+
+**流水线设计：**
+
+```yaml
+main:
+  push:
+    - name: 质量门禁        # 并行
+      stages: [gofmt, go vet, go test]
+    - name: 镜像构建与制品入库   # 并行
+      services: [docker]
+      stages: [docker build + push]
+  pull_request:
+    - name: PR 质量门禁       # 只查质量，不出制品
+```
+
+三个设计决策：
+
+1. **拆成两条并行流水线**，而不是一条串行链。失败语义不同——质量门禁红是代码问题，镜像构建红是环境问题。并行还省一半时间。
+2. **每个 stage 写死 `image: golang:1.22`**。消灭「我本地能跑 CI 不能跑」，因为版本由配置文件决定，不由机器决定。
+3. **PR 阶段不出镜像**。PR 代码没合入，构建出来的制品没人用，白烧核时。
+
+---
+
 ## 目录结构
 
 ```
 order-service-devops/
 ├── go.mod               # 模块声明，go 1.21
 ├── main.go              # 服务本体，零第三方依赖
+├── main_test.go         # 单元测试，流水线的质量门禁用
 ├── Dockerfile           # 多阶段构建（生产用）
 ├── Dockerfile.naive     # 单阶段反例，用于体积对比
+├── .cnb.yml             # CNB 流水线配置（Pipeline as Code）
 ├── .dockerignore        # 构建上下文排除清单
 ├── .gitignore           # 不入库的文件
+├── docs/
+│   └── stage2-ci.md     # 阶段二操作手册：CNB 流水线完整步骤
 └── README.md
 ```
 

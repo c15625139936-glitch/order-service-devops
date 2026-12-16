@@ -42,20 +42,25 @@ var orders = map[string]Order{
 	"O1003": {"O1003", "South", 75.50, "SHIPPED"},
 }
 
-func main() {
-	// 端口从环境变量读，这是容器化的基本要求：
-	// 镜像要能在任意环境跑，配置不能写死在代码里。
-	// 第三阶段 K8s 里会用 ConfigMap 覆盖这个值。
-	port := os.Getenv("PORT")
-	if port == "" {
-		port = "8080"
-	}
+// newMux 构造路由表并返回。
+//
+// 为什么要把路由抽成一个函数，而不是直接写在 main() 里？
+// 因为单元测试需要一个http.Handler来打请求。写在 main() 里的话，
+// 测试只能真的去监听 8080 端口，既慢又容易撞端口。
+// 抽出来之后，测试用 httptest.NewRecorder() 在内存里打请求，
+// 不用起服务、不用占端口，几百毫秒跑完。
+// 这就是第二阶段流水线能跑 go test 的前提。
+//
+// 这个改法有个正式名字：把「依赖」显式传入，而不是在函数内部
+// 偷偷依赖全局状态（http.DefaultServeMux 就是一种全局状态）。
+func newMux() *http.ServeMux {
+	mux := http.NewServeMux()
 
 	// /healthz —— 存活与就绪探针用。
 	// 第三阶段会配 livenessProbe 和 readinessProbe 指向它。
 	// 探针的意义：告诉 K8s “我这个实例能不能接流量”，
 	// 而不是靠端口通不通来判断（端口通不等于服务可用）。
-	http.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
 		reqCount.Add(1)
 		w.WriteHeader(http.StatusOK)
 		fmt.Fprint(w, "ok")
@@ -64,7 +69,7 @@ func main() {
 	// /api/orders/{id} —— 业务接口。
 	// 找不到返回 404 并自增 errCount，第四阶段的限流、
 	// 第五阶段的告警规则都依赖这个错误计数。
-	http.HandleFunc("/api/orders/", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/api/orders/", func(w http.ResponseWriter, r *http.Request) {
 		reqCount.Add(1)
 		id := r.URL.Path[len("/api/orders/"):]
 		o, ok := orders[id]
@@ -81,7 +86,7 @@ func main() {
 	// 这是刻意的：很多人以为接监控必须装 SDK，
 	// 其实 Prometheus 的抓取协议就是纯文本，一个 HTTP 接口就够了。
 	// 第五阶段 TCOP / Prometheus 直接抓这个端点即可。
-	http.HandleFunc("/metrics", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/metrics", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/plain; version=0.0.4")
 		fmt.Fprintf(w, "# HELP app_requests_total Total HTTP requests\n")
 		fmt.Fprintf(w, "# TYPE app_requests_total counter\n")
@@ -94,8 +99,20 @@ func main() {
 		fmt.Fprintf(w, "app_uptime_seconds %.0f\n", time.Since(startTime).Seconds())
 	})
 
+	return mux
+}
+
+func main() {
+	// 端口从环境变量读，这是容器化的基本要求：
+	// 镜像要能在任意环境跑，配置不能写死在代码里。
+	// 第三阶段 K8s 里会用 ConfigMap 覆盖这个值。
+	port := os.Getenv("PORT")
+	if port == "" {
+		port = "8080"
+	}
+
 	log.Printf("listening on :%s", port)
-	if err := http.ListenAndServe(":"+port, nil); err != nil {
+	if err := http.ListenAndServe(":"+port, newMux()); err != nil {
 		log.Fatal(err)
 	}
 }

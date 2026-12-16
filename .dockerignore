@@ -28,5 +28,11 @@ order-service
 # 反例 Dockerfile，不需要进构建上下文
 Dockerfile.naive
 
+# CI 流水线配置，只在 CNB 平台侧读取，构建镜像用不到
+.cnb.yml
+
+# 操作手册，运行阶段不需要
+docs/
+
 # 云原生声明文件，第三阶段才用，与镜像构建无关
 k8s/

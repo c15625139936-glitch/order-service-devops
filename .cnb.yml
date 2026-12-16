@@ -1,0 +1,116 @@
+# ============================================================
+# CNB 流水线配置（Pipeline as Code）
+#
+# 这个文件的名字和位置是固定的：仓库根目录下的 .cnb.yml。
+# CNB 在收到 Git 事件时会读它，决定跑什么、怎么跑。
+#
+# 为什么叫 "Pipeline as Code"：
+# 流水线不是在某个人电脑上点鼠标配出来的，而是和源码一起进 Git。
+# 好处有三 ——
+#   1. 可追溯：谁在哪个 commit 改了流水线，git log 一目了然
+#   2. 可复用：换项目直接拷这个文件，改几行就能用
+#   3. 可评审：改流水线要过 PR，和改代码一样有把关
+#
+# 配置文件的结构是三层：
+#   第一层 分支名        —— main
+#   第二层 事件名        —— push / pull_request
+#   第三层 流水线数组    —— 可以有多条，它们并行执行
+# 每条流水线内部再分 stages（串行），每个 stage 是一个独立容器。
+# ============================================================
+
+main:
+  # 往 main 分支推代码时触发以下两条流水线，它们并行跑
+  push:
+    # ---------- 流水线一：质量门禁 ----------
+    # 三道关全部通过，才算这份代码合格。
+    # 任何一关失败，整条流水线立刻变红，后面的镜像构建流水线
+    # 如果配置了依赖也会被拦下。
+    - name: 质量门禁
+      stages:
+        # 第 1 关：格式检查
+        # gofmt 是 Go 官方格式化工具，没有配置项、没有风格争论。
+        # gofmt -l 列出所有「格式不合规」的文件，输出为空才算通过。
+        - name: gofmt 格式检查
+          image: golang:1.22
+          script: |
+            set -e
+            bad=$(gofmt -l .)
+            if [ -n "$bad" ]; then
+              echo "以下文件格式不合规，请本地执行 gofmt -w . 后重试："
+              echo "$bad"
+              exit 1
+            fi
+            echo "格式检查通过"
+
+        # 第 2 关：静态检查
+        # go vet 找的是「能编译但大概率有 bug」的代码：
+        # 格式化字符串和参数不匹配、无用的赋值、锁的误用、结构体标签写错等。
+        # 它是 Go 工具链自带的，不需要额外安装。
+        - name: go vet 静态检查
+          image: golang:1.22
+          script: go vet ./...
+
+        # 第 3 关：单元测试
+        # -v 让每个用例的名字都打印出来，CI 日志里能直接看到哪条挂了。
+        # 任何一条断言失败，go test 返回非 0，stage 失败，流水线变红。
+        - name: 单元测试
+          image: golang:1.22
+          script: go test -v ./...
+
+    # ---------- 流水线二：镜像构建与制品入库 ----------
+    # services 声明这一整条流水线需要哪些「附加能力」。
+    # 声明 docker 之后，CNB 会在任务容器旁边起一个 Docker 守护进程，
+    # 并把 docker 命令行工具接进来，于是 stage 里就能直接敲 docker build。
+    # 这叫 Docker-in-Docker（DinD）——容器里再跑容器。
+    #
+    # 为什么不在这台机器上装 Go？因为 Dockerfile 本身就是多阶段的：
+    # 第一阶段 golang:1.22 负责编译，第二阶段 alpine 只装产物。
+    # 宿主环境只需要一个 docker 命令，Go 工具链在被拉起的容器里。
+    # 这正是阶段一那条链路的延伸——多阶段构建让 CI 环境可以极简。
+    - name: 镜像构建与制品入库
+      services:
+        - docker
+      stages:
+        - name: 构建并推送镜像
+          script: |
+            set -e
+            # 两个内置变量由 CNB 注入，不需要自己配：
+            #   CNB_DOCKER_REGISTRY    —— 本仓库对应的 Docker 制品库地址
+            #   CNB_REPO_SLUG_LOWERCASE —— 仓库标识（全小写，做镜像名合法）
+            # 拼出来形如 <registry>/<group>/<repo>:latest
+            TAG="${CNB_DOCKER_REGISTRY}/${CNB_REPO_SLUG_LOWERCASE}:latest"
+            echo "目标镜像标签：$TAG"
+
+            # 用的就是阶段一那个多阶段 Dockerfile。
+            # .dockerignore 已经把 .git / README / docs 排除在外，
+            # 所以上下文很小，构建很快。
+            docker build -t "$TAG" .
+
+            # 推送到制品库。CNB 流水线内已内置触发者的访问凭据，
+            # 不需要额外 docker login，也不需要把密码写进配置。
+            docker push "$TAG"
+
+            echo "推送完成，可在仓库的「制品库」页面查看"
+
+  # 提 PR 时只跑质量门禁，不构建镜像。
+  # 原因很实际：PR 阶段代码还没合入，构建出来的镜像没人用，
+  # 白烧构建核时。等合并进 main 再出制品，才是正确的时机。
+  pull_request:
+    - name: PR 质量门禁
+      stages:
+        - name: gofmt 格式检查
+          image: golang:1.22
+          script: |
+            set -e
+            bad=$(gofmt -l .)
+            if [ -n "$bad" ]; then
+              echo "以下文件格式不合规："
+              echo "$bad"
+              exit 1
+            fi
+        - name: go vet 静态检查
+          image: golang:1.22
+          script: go vet ./...
+        - name: 单元测试
+          image: golang:1.22
+          script: go test -v ./...
