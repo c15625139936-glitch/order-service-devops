@@ -1,0 +1,32 @@
+# .dockerignore —— 构建上下文排除清单
+#
+# 为什么必须有这个文件：
+# docker build 开始时会把整个目录打包成“构建上下文”发给 daemon。
+# 目录里有 .git 时，这个包可能有几十上百 MB，每次构建都要传一遍。
+#
+# 被忽略的文件既不会进镜像，也不会触发缓存失效。
+
+# 版本控制目录，构建完全用不到
+.git
+.gitignore
+
+# 本地构建产物
+server
+order-service
+
+# 编辑器与系统垃圾
+.DS_Store
+.vscode
+.idea
+
+# 文档，运行阶段不需要
+*.md
+
+# 这个文件本身
+.dockerignore
+
+# 反例 Dockerfile，不需要进构建上下文
+Dockerfile.naive
+
+# 云原生声明文件，第三阶段才用，与镜像构建无关
+k8s/

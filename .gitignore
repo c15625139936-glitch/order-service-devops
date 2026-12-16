@@ -1,0 +1,22 @@
+# 编译产物
+server
+order-service
+*.exe
+
+# 本地构建的镜像导出文件
+*.tar
+*.tar.gz
+
+# macOS
+.DS_Store
+
+# 编辑器
+.vscode/
+.idea/
+
+# 本地环境变量，绝不能提交
+.env
+.env.local
+
+# K8s 密钥文件（含真实凭据的不要入库）
+k8s/**/*secret*.yaml

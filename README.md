@@ -1,0 +1,225 @@
+# order-service-devops
+
+腾讯云 DevOps 高级工程师认证的实战项目。一条订单查询服务，从源码走到生产：容器化 → CI/CD 流水线 → K8s 编排 → 服务治理 → 可观测与故障演练。
+
+**不是教程复刻，是把考纲的五个模块用同一个服务串起来。**
+
+---
+
+## 为什么是这五个阶段
+
+考纲（2025-10-24 升级版）的权重分布决定了项目结构：
+
+| 阶段 | 考纲模块 | 占比 | 本阶段做的事 |
+|---|---|---|---|
+| 一 | DevOps 与云原生基础 | 13% | Go 服务 + 多阶段构建 + 镜像瘦身 |
+| 二 | DevOps 工具栈支撑 | 25% | 代码托管 + 流水线 + 代码扫描 + 制品库 |
+| 三 | 容器与编排 | 31% | TKE 集群 + Deployment/Service/Ingress + HPA |
+| 四 | 微服务 | 16% | 服务发现 + 配置中心 + 限流 + 链路追踪 |
+| 五 | 云开发项目实战 | 15% | 灰度发布 + 监控告警 + 故障演练 |
+
+容器与编排占 31%，是权重最高的一块，所以第三阶段是项目重心。DevOps 工具栈 25%，全部可以在免费额度内完成。
+
+> 旧版考纲中的「技术中台 20% / 数据中台 10% / 人工智能 15%」已在新版全部删除，不要按旧资料复习。
+
+---
+
+## 服务设计
+
+一个最小的订单查询 API，三个端点各承担一个后续阶段的职责：
+
+| 端点 | 用途 | 后续被谁使用 |
+|---|---|---|
+| `GET /healthz` | 健康检查 | 第三阶段 K8s 的 liveness / readiness 探针 |
+| `GET /api/orders/{id}` | 业务接口 | 第四阶段限流、第五阶段告警 |
+| `GET /metrics` | Prometheus 指标 | 第五阶段监控抓取 |
+
+**零第三方依赖**，纯 Go 标准库。这样 `go build` 不需要联网拉模块，CI 构建稳定不被代理卡住，镜像也不必带 vendor 目录。
+
+`/metrics` 是手写的 Prometheus 文本格式：
+
+```
+# TYPE app_requests_total counter
+app_requests_total 3
+```
+
+很多人以为接监控必须装 SDK，其实 Prometheus 的抓取协议就是纯文本，一个 HTTP 接口足够。这一条在手写之后就不容易忘。
+
+---
+
+## 快速开始
+
+### 1. 克隆
+
+```bash
+git clone https://github.com/c15625139936-glitch/order-service-devops.git
+cd order-service-devops
+```
+
+`git clone` 做两件事：把远端仓库的完整历史（含所有提交记录）复制到本地，并自动把 `origin` 这个远程地址写进 `.git/config`。之后 `git pull` / `git push` 不用再带地址。
+
+### 2. 本地直接跑（不经容器）
+
+```bash
+go run main.go
+```
+
+`go run` 会先编译到临时目录再执行，不产生本地二进制文件。适合改代码时快速验证。
+
+另开终端：
+
+```bash
+curl http://localhost:8080/healthz
+curl http://localhost:8080/api/orders/O1001
+```
+
+`curl` 默认发 GET 请求，输出响应体。第一条返回 `ok`，第二条返回一行 JSON。
+
+### 3. 构建「朴素版」镜像（反例）
+
+```bash
+docker build -f Dockerfile.naive -t order-service:naive .
+```
+
+拆开看每个参数：
+
+- `docker build` 触发构建，daemon 读 Dockerfile 逐条执行。
+- `-f Dockerfile.naive` 指定用哪个 Dockerfile。默认找 `Dockerfile`，这里明确指向反例文件。
+- `-t order-service:naive` 打标签，格式是 `仓库名:版本号`。不写版本号默认 `latest`，生产上不要用 latest——回滚时你不知道上一版是哪个。
+- `.` 是**构建上下文**，最后这个点不能省。它告诉 daemon 把当前目录打包发过去。`.dockerignore` 就是用来裁剪这个包的。
+
+### 4. 构建「多阶段」镜像（正例）
+
+```bash
+docker build -t order-service:v1 .
+```
+
+同样是 `docker build`，但这次走默认的 `Dockerfile`。
+
+### 5. 对比体积
+
+```bash
+docker images --format "table {{.Repository}}\t{{.Tag}}\t{{.Size}}" | grep order-service
+```
+
+`--format` 用 Go 模板控制输出列，比默认输出干净。`| grep` 过滤出本项目镜像。
+
+预期：
+
+| 标签 | 大小 |
+|---|---|
+| `naive` | 约 900 MB |
+| `v1` | 约 15 MB |
+
+差 60 倍。这个差距在生产里对应三件事：仓库存储费、每次发布的拉取时间、镜像里被暴露的攻击面。
+
+### 6. 运行
+
+```bash
+docker run -d --name order-svc -p 8080:8080 order-service:v1
+```
+
+- `-d` 后台运行（detach），不加会占住终端。
+- `--name order-svc` 给容器起名。不起名只能用随机 ID 操作，很痛苦。
+- `-p 8080:8080` 端口映射，格式是 `宿主机端口:容器端口`。左边是你在浏览器/curl 访问的，右边是容器里服务监听的。
+
+### 7. 验证四个端点
+
+```bash
+curl http://localhost:8080/healthz
+curl http://localhost:8080/api/orders/O1001
+curl http://localhost:8080/api/orders/O9999
+curl http://localhost:8080/metrics
+```
+
+第四条会看到 `app_requests_total` 的值等于前三次调用累计数——说明指标是真的在跑，不是写死的。
+
+### 8. 验证非 root 运行
+
+```bash
+docker exec order-svc id
+```
+
+`docker exec` 在运行中的容器里执行命令。`id` 输出当前用户身份。
+
+预期 `uid=10001(appuser)`。如果显示 `uid=0(root)`，说明 `USER appuser` 没生效，容器安全会不过。
+
+### 9. 清理
+
+```bash
+docker stop order-svc && docker rm order-svc
+docker rmi order-service:naive order-service:v1
+```
+
+`docker stop` 发 SIGTERM 等进程优雅退出，`docker rm` 删容器，`docker rmi` 删镜像。只删镜像不删容器会报错（容器还引用着）。
+
+---
+
+## 多阶段构建到底省了什么
+
+| 项 | 单阶段 | 多阶段 |
+|---|---|---|
+| 基础镜像 | golang:1.22（约 800 MB） | alpine:3.20（约 7 MB） |
+| 编译工具链 | 留在镜像里 | 只存在于 builder 阶段，不进入最终镜像 |
+| 源码 | 打进镜像 | 不进入最终镜像 |
+| 运行用户 | root | appuser (uid 10001) |
+| 体积 | 约 900 MB | 约 15 MB |
+
+三个影响逐条对应：
+
+1. **发布速度**。每次滚动更新，每个节点都要拉镜像。900 MB 在弱网或跨地域拉取要几分钟，15 MB 几秒钟。第三阶段做滚动更新时，这个差距直接体现在发布时长上。
+2. **安全**。镜像里的 Go 编译器和源码不是业务需要的东西，但一旦容器被拿下，攻击者拿到了完整工具链。运行阶段只留一个静态二进制，能做的事极少。
+3. **成本**。镜像仓库按容量计费，节点本地磁盘也按容量计费。60 倍的体积差在规模化后是实打实的账单。
+
+---
+
+## 目录结构
+
+```
+order-service-devops/
+├── go.mod               # 模块声明，go 1.21
+├── main.go              # 服务本体，零第三方依赖
+├── Dockerfile           # 多阶段构建（生产用）
+├── Dockerfile.naive     # 单阶段反例，用于体积对比
+├── .dockerignore        # 构建上下文排除清单
+├── .gitignore           # 不入库的文件
+└── README.md
+```
+
+`Dockerfile.naive` 和 `Dockerfile` 同时存在是有意的：两个都构建一次，对比大小，比读十篇文章都直观。
+
+---
+
+## 关键设计决策
+
+**为什么用 Go 而不是 Python。**
+多阶段构建的教学效果在 Go 上最强烈：编译期需要工具链，运行期只需要一个静态二进制，两个阶段的产物差异是数量级的。Python 的解释器无法完全剥离，对比不明显。
+
+**为什么 `COPY go.mod main.go ./` 而不是 `COPY . .`。**
+Docker 按行计算层缓存。依赖清单单独一行，源码改动不会让依赖层失效。这个细节在第二阶段接 CI 后价值很大——构建时间从几分钟降到十几秒。
+
+**为什么 `CGO_ENABLED=0`。**
+编译出纯静态二进制，不依赖目标系统的 libc。不设这个，alpine 里跑 Go 二进制会报 `no such file or directory`（缺动态链接器），这是新手最常踩的坑。
+
+**为什么 `CMD` 用 JSON 数组形式。**
+shell 形式会包一层 `/bin/sh -c`，PID 1 变成 sh 而不是服务进程，SIGTERM 传不到服务，K8s 优雅退出会超时然后被强杀。第三阶段做滚动更新时会验证这一点。
+
+---
+
+## 进度
+
+- [x] 阶段一：容器化与镜像瘦身（本地，0 元）
+- [ ] 阶段二：CI/CD 流水线
+- [ ] 阶段三：TKE 容器编排
+- [ ] 阶段四：微服务治理
+- [ ] 阶段五：可观测与故障演练
+
+## 成本纪律
+
+每阶段开工前先算账。阶段一完全在本地，0 元；阶段二用免费额度；阶段三起涉及云端常驻资源，做完立刻销毁。
+
+---
+
+## 许可
+
+代码与文档为原创，可自由参考。认证考纲内容版权归腾讯云所有。
