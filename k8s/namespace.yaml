@@ -1,0 +1,17 @@
+# Namespace —— 命名空间
+#
+# 为什么不用 default？
+# 1. 隔离：所有资源和平台自带的东西分开，kubectl get all 看到的就是自己的
+# 2. 清理：集群删不掉的时候，删掉整个 namespace 比逐个删资源快且不出错
+#    注意 namespace 删除是异步的，删完进 Terminating 状态要等一会儿
+# 3. 成本审计：第三阶段要控制花费，namespace 让你一眼看清哪些是实验资源
+#
+# 应用顺序上，这个文件必须第一个执行——后面所有资源都声明了
+# namespace: order-devops，namespace 不存在时 kubectl 会直接报错。
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: order-devops
+  labels:
+    # label 是给选择器用的键值对，下面这个约定俗成标记用途
+    purpose: devops-cert-lab

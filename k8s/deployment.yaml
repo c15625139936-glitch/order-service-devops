@@ -1,0 +1,140 @@
+# Deployment —— K8s 里最核心的对象
+#
+# 它描述的不是「一个容器」，而是「我要 N 个一模一样的容器一直活着」。
+# 你声明期望状态，控制器（deployment-controller → replicaset-controller）
+# 不停把实际状态往期望状态上拉。这就是 K8s 的声明式模型。
+#
+# 阶段一那些手工的事——docker run、手动起容器、挂了没人管——到这里全部
+# 交给控制器。Pod 被杀，ReplicaSet 立刻补一个；节点宕机，调度器在别的
+# 节点重建。
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: order-service
+  namespace: order-devops
+  labels:
+    app: order-service
+spec:
+  # 副本数。设 3 是为了让后面的实验有意义：
+  #   - 滚动更新时能观察到新旧 Pod 交替
+  #   - 删掉一个 Pod，能看到控制器立刻补回来
+  #   - HPA 扩容有从 3 到 6 的空间
+  # 生产上 3 是常见的起点（容忍一个节点故障还能剩 2 个）。
+  replicas: 3
+
+  # 保留多少个历史 ReplicaSet。回滚就是切回旧 ReplicaSet，
+  # 所以这个数字决定了「能回退多远」。默认 10 会占资源，实验环境设 5 足够。
+  revisionHistoryLimit: 5
+
+  # 更新策略：滚动更新（RollingUpdate），这是默认值，写出来是为了看得见
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      # maxUnavailable: 0 —— 滚动过程中允许的不可用 Pod 数上限是 0。
+      # 意思是「先起新的，再杀旧的」，全程可用副本数不低于 replicas。
+      # 代价是需要额外一个 Pod 的资源配额，好处是更新期间零中断。
+      maxUnavailable: 0
+      # maxSurge: 1 —— 允许多超出 1 个 Pod，也就是一次只推进一个。
+      # 设太大会一次重建多个，容量波动剧烈；设 1 最稳。
+      maxSurge: 1
+
+  selector:
+    # 必须和下面 template.metadata.labels 完全一致，否则 apply 直接报错：
+    # "selector does not match template labels"
+    # 这是新手第一个必踩的坑，报错信息其实说得很清楚。
+    matchLabels:
+      app: order-service
+
+  template:
+    metadata:
+      labels:
+        app: order-service
+    spec:
+      containers:
+        - name: order-service
+          # 阶段二流水线产出的镜像，从 CNB 制品库拉。
+          # 注意标签是 latest——生产上应该用 commit sha 这类不可变标签，
+          # 否则「同样的 yaml 部署出不同结果」，回滚也没有依据。
+          # 这里用 latest 是为了简化，第四阶段会讲怎么改成不可变标签。
+          image: docker.cnb.cool/c15625139936-glitch/order-service-devops:latest
+
+          # Always —— 每次启动都去仓库检查一次。
+          # 为什么必须写？因为标签是 latest，默认策略（IfNotPresent）
+          # 会导致节点上已有旧镜像时不再拉取，于是「我明明推了新版，
+          # 部署上去还是旧代码」——这是最经典的排查噩梦。
+          imagePullPolicy: Always
+
+          ports:
+            - name: http
+              containerPort: 8080
+              protocol: TCP
+
+          env:
+            # 从 ConfigMap 取单个键。也可以用 envFrom 整份导入，
+            # 这里演示精确引用：变量名明确、依赖关系清晰。
+            - name: PORT
+              valueFrom:
+                configMapKeyRef:
+                  name: order-service-config
+                  key: PORT
+                  # optional: false —— ConfigMap 或键不存在时直接拒绝启动。
+                  # 默认就是这个行为，写出来强调：宁可起不来，不要带着错误配置跑。
+                  optional: false
+
+          # resources 是 HPA 的前提，不是可选装饰。
+          # 不写 requests，HPA 会报 "missing request for cpu"，
+          # 因为它算的是「实际用量 / 请求量」的百分比，没有分母就没法算。
+          resources:
+            requests:
+              # 100m = 0.1 核。调度器按这个数字找节点，所以宁小勿大，
+              # 否则 Pod 一直 Pending 说「节点资源不足」。
+              cpu: 100m
+              memory: 64Mi
+            limits:
+              # 上限。CPU 超了被限流（throttle），内存超了直接被 OOMKilled。
+              # 对 Go 服务来说 256Mi 非常宽裕——阶段一那个二进制本身才 12MB。
+              cpu: 500m
+              memory: 256Mi
+
+          # ---------- 两种探针，作用完全不同 ----------
+          # readinessProbe（就绪）：决定「要不要把流量转给这个 Pod」。
+          #   失败时 Pod 被从 Service 的 Endpoints 里摘掉，但不重启。
+          #   用途：启动慢的服务，在准备好之前别接流量。
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            # 容器启动后等 2 秒再第一次探测。Go 服务启动极快，
+            # 但设 0 会有几毫秒的窗口期被误判，留 2 秒稳妥。
+            initialDelaySeconds: 2
+            periodSeconds: 5
+            timeoutSeconds: 2
+            failureThreshold: 3
+            successThreshold: 1
+
+          # livenessProbe（存活）：决定「这个 Pod 是不是死了」。
+          #   连续失败达到阈值，kubelet 会杀掉容器并按重启策略拉起。
+          #   用途：进程卡死但端口还通（死锁）时，靠它自动恢复。
+          #
+          # 两个探针调同一个 /healthz，但参数不同：
+          #   liveness 更宽松（10 秒一次，5 秒后才开始），
+          #   因为误杀代价更大——它会引起重启，重启多了变 CrashLoopBackOff。
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+
+          # ---------- 安全上下文 ----------
+          # 阶段一 Dockerfile 里 adduser -u 10001 建了非 root 用户，
+          # 这里在 K8s 层再声明一遍，形成双重保险：
+          # 即使有人把镜像换回 root 版本，这里也会拒绝以 root 启动。
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 10001
+            # 禁止提权。setuid 类的二进制无法获得更高权限，
+            # 这是容器逃逸的主要路径之一。
+            allowPrivilegeEscalation: false

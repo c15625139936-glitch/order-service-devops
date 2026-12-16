@@ -1,0 +1,25 @@
+# ConfigMap —— 配置与镜像分离
+#
+# 阶段一我们把端口做成了从环境变量 PORT 读，当时说是「为 K8s 预留」。
+# 这就是那个预留的落地点。
+#
+# 为什么不在 Deployment 里直接写死 value: "8080"？
+# 因为那样改端口就要改 Deployment，触发一次滚动更新、重建所有 Pod。
+# 放进 ConfigMap 之后，改配置只动这一个对象：
+#   kubectl edit configmap order-service-config -n order-devops
+# 配合下面的 envFrom / valueFrom，Pod 重建时自动拿到新值。
+#
+# 注意 ConfigMap 更新不会自动重启 Pod——环境变量是容器启动时注入的，
+# 已经在跑的容器不会感知变化。要生效必须触发一次滚动重启：
+#   kubectl rollout restart deployment/order-service -n order-devops
+# 这是 K8s 新手最常困惑的点之一：改了配置没反应，不是因为没生效，
+# 是因为 Pod 根本没重启。
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: order-service-config
+  namespace: order-devops
+data:
+  # 端口号必须带引号。ConfigMap 的 data 只接受字符串，
+  # 写成 PORT: 8080 会让 YAML 解析成整数，apply 时报类型错误。
+  PORT: "8080"

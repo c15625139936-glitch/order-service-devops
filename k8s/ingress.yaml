@@ -1,0 +1,58 @@
+# Ingress —— 七层（HTTP）入口，按域名/路径路由
+#
+# ⚠️ 这个是「临时演示文件」，验证完必须立刻删除。
+#
+# 原因很直接：TKE 里的 Ingress 会调用腾讯云 API 创建一个 CLB 实例，
+# CLB 按小时计费 0.2 元，**不足一小时也按一小时扣，闲置也在扣**。
+# 而且删除 Service 不一定连带删除 CLB，历史上很多人在这里漏钱。
+#
+# 所以本实验的策略是：
+#   1. 创建 → 验证路由生效（约 2 分钟）
+#   2. 立即 kubectl delete -f k8s/ingress.yaml
+#   3. 去 CLB 控制台确认实例已消失
+# 总成本 0.2 元，一次付费，学明白 Ingress 是什么。
+#
+# ---------- Ingress 和 Service 的分工 ----------
+# Service（NodePort/LoadBalancer）解决的是「四层」：把流量转给 Pod。
+# Ingress 解决的是「七层」：根据 Host 头、URL 路径决定转给哪个 Service。
+#
+# 典型场景：一个集群上有三个服务，都想要 80 端口。
+#   用 Service 做不到（端口冲突），
+#   用 Ingress 可以：
+#     /api/orders  → order-service
+#     /api/users   → user-service
+#     /            → web-service
+# 一个 CLB 承载全部，成本也是一份。
+#
+# Ingress 本身只是「规则」，真正干活的是 ingress-controller。
+# TKE 默认装了 CLB 版的 controller，在注解里声明 class 即可。
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: order-service
+  namespace: order-devops
+  annotations:
+    # 指定由哪个 controller 处理。TKE 用 qcloud，
+    # 其他环境可能是 nginx（自建）、alb（腾讯云应用型负载均衡）。
+    kubernetes.io/ingress.class: qcloud
+    # 这个注解控制 CLB 是公网还是内网。不写默认公网。
+    # 演示用内网即可——公网还会额外产生带宽/流量费。
+    # 注意：内网需要集群所在 VPC 有可用子网，具体值在集群基本信息里看。
+    # kubernetes.io/ingress.subnet-id: subnet-xxxxxxxx
+spec:
+  rules:
+    # 不写 host，表示「匹配所有域名」。浏览器直接访问 CLB 的 IP 就能命中。
+    # 生产上一般写死域名，避免被随意指向。
+    - http:
+        paths:
+          - path: /
+            # Prefix —— 前缀匹配。/ 会匹配所有路径。
+            # 另外两种：Exact（完全相等）、ImplementationSpecific（交给 controller）
+            pathType: Prefix
+            backend:
+              service:
+                # 指向 Service 的 name，不是 Pod 的
+                name: order-service
+                port:
+                  # Service 的 port（80），不是容器端口（8080）
+                  number: 80

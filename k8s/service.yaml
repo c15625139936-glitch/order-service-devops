@@ -1,0 +1,42 @@
+# Service —— 给一组 Pod 一个稳定的访问入口
+#
+# 为什么需要它？Pod 的 IP 会变。每次重建，IP 都是新的。
+# Service 提供一个固定 IP（ClusterIP）和固定 DNS 名，
+# 通过 label selector 动态维护后端 Pod 列表（Endpoints）。
+#
+# 三种类型，成本差别巨大：
+#   ClusterIP    —— 默认，仅集群内可达，不花一分钱
+#   NodePort     —— 在每台节点上开一个端口（30000-32767），不花一分钱
+#   LoadBalancer —— 腾讯云自动创建 CLB，0.2 元/小时，闲置也收
+#
+# 本实验用 NodePort，就是为了避开 CLB 那 0.2 元/小时。
+# 代价是访问地址是「节点IP:30080」这种不优雅的形式，
+# 生产环境不会这么用，教学环境完全够。
+apiVersion: v1
+kind: Service
+metadata:
+  name: order-service
+  namespace: order-devops
+spec:
+  # NodePort —— 集群内可通过 ClusterIP 访问，集群外可通过节点 IP 访问
+  type: NodePort
+
+  # selector 决定「这个 Service 后面挂哪些 Pod」。
+  # 它匹配 Pod 的 label，不是 Deployment 的名字。
+  # 写成 app: order-service 会选中所有带这个 label 的 Pod，
+  # 不管它们由哪个 Deployment 创建——这个特性可以做灰度（两个 Deployment
+  # 共享同一个 label，Service 同时给它们分流）。
+  selector:
+    app: order-service
+
+  ports:
+    - name: http
+      # port：Service 自身在集群内的端口，其他 Pod 通过这个访问
+      port: 80
+      # targetPort：转发到 Pod 的哪个端口。写名字 http 而不是数字 8080，
+      # 好处是 Pod 端口变了只需要改 Deployment 那一处。
+      targetPort: http
+      # nodePort：在每台节点上暴露的端口，范围固定 30000-32767。
+      # 不写这个字段，K8s 会随机分配一个；写死是为了文档里的命令能直接用。
+      nodePort: 30080
+      protocol: TCP

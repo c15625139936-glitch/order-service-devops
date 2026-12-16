@@ -224,6 +224,39 @@ main:
 
 ---
 
+## 阶段三：TKE 容器编排
+
+对应考纲「容器与编排」（31%，五个模块里最高）。完整手册见 **[docs/stage3-tke.md](docs/stage3-tke.md)**。
+
+**成本：约 0.46 元/小时，全程控制在 3 小时内，封顶 3 元。**
+
+| 计费项 | 单价 |
+|---|---|
+| TKE 集群管理费 L5 | 0.13 元/小时 |
+| CVM 标准型 S5 2核4G 按量 | 0.30 元/小时 |
+| 系统盘 50GB + 流量 | 约 0.03 元/小时 |
+
+三个省钱决策：
+
+1. **标准集群而非 Serverless**。Serverless 便宜 0.2 元/小时，但没有节点概念，NodePort、DaemonSet、节点调度全部讲不了，砍掉一半考点。
+2. **NodePort 而非 LoadBalancer**。TKE 的 LoadBalancer 会自动建 CLB，0.2 元/小时且闲置也收。
+3. **Ingress 只做一次演示就删**。它必须建 CLB，1 小时内删掉只扣 0.2 元。
+
+**六个清单文件的分工：**
+
+| 文件 | 关键设计 |
+|---|---|
+| `deployment.yaml` | `maxUnavailable: 0` + `maxSurge: 1` 实现零中断滚动；readiness/liveness 双探针参数不同 |
+| `service.yaml` | NodePort 30080，避开 CLB 费用 |
+| `hpa.yaml` | v2 API，`behavior` 控制扩缩节奏，缩容有 300 秒稳定窗口 |
+| `ingress.yaml` | 七层路由，演示后立即删除 |
+| `configmap.yaml` | 端口与镜像分离，改配置不用改 Deployment |
+| `namespace.yaml` | 隔离 + 便于整块清理 |
+
+⚠️ **销毁 ≠ 关机。** CVM 关机后系统盘和公网 IP 继续计费。必须走「六项核对清单」，最后以费用中心无新增扣费为准。
+
+---
+
 ## 目录结构
 
 ```
@@ -236,8 +269,16 @@ order-service-devops/
 ├── .cnb.yml             # CNB 流水线配置（Pipeline as Code）
 ├── .dockerignore        # 构建上下文排除清单
 ├── .gitignore           # 不入库的文件
+├── k8s/                 # K8s 编排清单
+│   ├── namespace.yaml   # 命名空间
+│   ├── configmap.yaml   # 配置与镜像分离
+│   ├── deployment.yaml  # 三段式探针、滚动更新、资源限制
+│   ├── service.yaml     # NodePort（避开 CLB 费用）
+│   ├── hpa.yaml         # HPA v2，含扩缩容节奏控制
+│   └── ingress.yaml     # 七层路由（演示后立即删）
 ├── docs/
-│   └── stage2-ci.md     # 阶段二操作手册：CNB 流水线完整步骤
+│   ├── stage2-ci.md     # 阶段二操作手册
+│   └── stage3-tke.md    # 阶段三操作手册（含成本与销毁清单）
 └── README.md
 ```
 

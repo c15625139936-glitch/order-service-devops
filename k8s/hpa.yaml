@@ -1,0 +1,71 @@
+# HPA —— Horizontal Pod Autoscaler，水平自动扩缩容
+#
+# 它只做一件事：按指标调整 Deployment 的 replicas 数字。
+# 「水平」指加 Pod 数量，「垂直」指给单个 Pod 加 CPU/内存（那是 VPA 干的事）。
+#
+# 工作原理（这是考点）：
+#   HPA 控制器默认每 15 秒从 metrics-server 拉一次 Pod 的实际 CPU 用量，
+#   然后套公式：
+#
+#     desiredReplicas = ceil( currentReplicas × ( currentMetricValue / targetValue ) )
+#
+#   举例：当前 3 个副本，实测平均 CPU 是 requests 的 100%，目标是 50%，
+#   那么 desired = ceil(3 × 100/50) = 6。
+#
+#   注意分母是 requests，不是 limits。这就是 deployment.yaml 里
+#   requests.cpu 必须写的原因——没写的话 HPA 会报
+#   "failed to get cpu utilization: missing request for cpu"，一直不动作。
+#
+# autoscaling/v2 相比 v1 的增强就在 behavior：能精细控制扩缩容节奏。
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: order-service
+  namespace: order-devops
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: order-service
+
+  # 下限 3：HPA 永远不会缩到比这个少，保证基本可用性。
+  minReplicas: 3
+  # 上限 6：实验环境不需要更多。生产上这个数字受节点资源总量约束，
+  # 设太大只会在扩容时把 Pod 卡在 Pending。
+  maxReplicas: 6
+
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          # 50% —— 当平均 CPU 用量超过 requests 的 50% 就扩容。
+          # requests 是 100m，所以触发线约等于 50m/核。
+          # 阈值定得太低会频繁抖动，太高则响应迟缓。50%-70% 是常见区间。
+          averageUtilization: 50
+
+  # ---------- 扩缩容节奏控制（v2 专属，v1 没有） ----------
+  behavior:
+    scaleUp:
+      # 扩容可以激进：立刻允许翻倍，或每 15 秒最多加 2 个。
+      # 理由——流量涨起来时等待就是丢请求。
+      stabilizationWindowSeconds: 0
+      policies:
+        - type: Percent
+          value: 100
+          periodSeconds: 15
+        - type: Pods
+          value: 2
+          periodSeconds: 15
+      # 上面两条策略取「能扩更多」的那条，这是 K8s 的设计。
+    scaleDown:
+      # 缩容必须保守：默认就有 300 秒的稳定窗口，
+      # 意思是「连续 5 分钟内指标都低于阈值才真的缩」。
+      # 否则流量一抖动，Pod 就被杀了，请求打到剩下两个上，CPU 又上去，
+      # 又要扩容——来回抖，叫 thrashing。
+      stabilizationWindowSeconds: 300
+      policies:
+        - type: Pods
+          value: 1
+          periodSeconds: 60
