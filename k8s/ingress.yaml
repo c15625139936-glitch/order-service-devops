@@ -32,14 +32,20 @@ metadata:
   name: order-service
   namespace: order-devops
   annotations:
-    # 指定由哪个 controller 处理。TKE 用 qcloud，
-    # 其他环境可能是 nginx（自建）、alb（腾讯云应用型负载均衡）。
-    kubernetes.io/ingress.class: qcloud
     # 这个注解控制 CLB 是公网还是内网。不写默认公网。
     # 演示用内网即可——公网还会额外产生带宽/流量费。
     # 注意：内网需要集群所在 VPC 有可用子网，具体值在集群基本信息里看。
     # kubernetes.io/ingress.subnet-id: subnet-xxxxxxxx
 spec:
+  # 指定由哪个 controller 处理。TKE 的 IngressClass 名称就是 qcloud；
+  # kind 里装 ingress-nginx 后对应的是 nginx。
+  #
+  # 旧写法是注解 kubernetes.io/ingress.class: qcloud，
+  # K8s 1.18 起被 spec.ingressClassName 取代，1.22 之后 apply 会打 deprecated 警告。
+  # 新字段的价值是「强类型校验」：class 不存在会直接拒绝，
+  # 而老注解写错了照样创建成功，只是没有任何 controller 处理它——
+  # 现象是"Ingress 建好了但一点不生效"，属于最难查的一类故障。
+  ingressClassName: qcloud
   rules:
     # 不写 host，表示「匹配所有域名」。浏览器直接访问 CLB 的 IP 就能命中。
     # 生产上一般写死域名，避免被随意指向。

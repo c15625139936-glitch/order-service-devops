@@ -1,0 +1,27 @@
+# 本地 kind 集群定义：1 控制面 + 2 worker，用于零成本验证阶段三全部考点
+#
+# 为什么是 3 个节点而不是 1 个：
+#   单节点看不到调度行为——Pod 全落在一台机器上，nodeSelector、
+#   节点亲和性、拓扑打散都没法演示。3 个节点才能看到
+#   "3 个副本散在 2 台 worker 上、必然有一台跑 2 个"这种真实分布。
+#
+# 为什么多一个 extraPortMappings：
+#   kind 的节点是 Docker 容器，Pod 网络在容器内部。
+#   NodePort 只在节点容器里监听，宿主机默认访问不到。
+#   extraPortMappings 等价于 docker run -p 30080:30080，
+#   把宿主机的 30080 接到控制面容器的 30080。
+#
+#   注意这是「白名单」：只映射了 30080。
+#   K8s 自动分配的其他 NodePort（30000-32767）在宿主机上全都不通，
+#   这就是为什么 ingress-nginx 的 31xxx 端口 curl 会返回连接失败，
+#   必须用 kubectl port-forward 绕过去。
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+nodes:
+  - role: control-plane
+    extraPortMappings:
+      - containerPort: 30080
+        hostPort: 30080
+        protocol: TCP
+  - role: worker
+  - role: worker
